@@ -1,3 +1,17 @@
+# Copyright © 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#	http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 Feature: Controller Monitor
   As a podmon developer
   I want to test the controller monitor
@@ -76,6 +90,9 @@ Feature: Controller Monitor
       | vxflex | "node1"  | 1    | 1    | 1    | 1       | "Unmount"  | "RemoveDir" | "none"         | "none"                | "Couldn't completely cleanup node" |
       | vxflex | "node1"  | 1    | 1    | 1    | 1       | "Unmount"  | "RemoveDir" | "none"         | "NodeUnpublishVolume" | "Couldn't completely cleanup node" |
       | vxflex | "node1"  | 1    | 1    | 1    | 1       | "Unmount"  | "RemoveDir" | "K8sTaint"     | "NodeUnpublishVolume" | "Couldn't completely cleanup node" |
+      | vxflex | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "NodeNotConnected"    | "array connectivity not confirmed - taint not removed" |
+      | vxflex | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "ValidateVolumeHostConnectivity" | "array connectivity not confirmed - taint not removed" |
+      | vxflex | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "CSIExtensionsNotPresent" | "none"                         |
       | unity  | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "none"                | "none"                             |
       | unity  | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "NodeUnpublishVolume" | "Couldn't completely cleanup node" |
       | unity  | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "NodeUnstageVolume"   | "Couldn't completely cleanup node" |
@@ -94,6 +111,8 @@ Feature: Controller Monitor
       | powermax   | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"     | "GetContainerInfo"              | "none"                                      |
       | powermax   | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"     | "NodeUnpublishVolume"           | "Couldn't completely cleanup node"          |
       | powermax   | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"     | "NodeUnstageVolume"             | "Couldn't completely cleanup node"          |
+      | powermax   | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"     | "ConnectivityUnknown"           | "array connectivity not confirmed - taint not removed" |
+      | powermax   | "node1"  | 0    | 0    | 0    | 0       | "none"     | "none"      | "none"     | "ConnectivityUnknown"           | "allowing untaint"                          |
       # Multiple pod tests
       | vxflex | "node1"  | 3    | 2    | 1    | 3       | "none"     | "none"      | "none"         | "none"                | "none"                             |
       | vxflex | "node1"  | 3    | 2    | 1    | 2       | "none"     | "none"      | "none"         | "none"                | "Couldn't completely cleanup node" |
@@ -221,3 +240,4 @@ Feature: Controller Monitor
       | driver | nodeName | pods | vols | devs | cleaned | unMountErr | rmDirErr    | taintErr       | k8apiErr   | errorMsg    | phase        |
       | vxflex | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "none"     | "none"      | "running"    |
       | vxflex | "node1"  | 1    | 0    | 0    |0        | "none"     | "none"      | "none"         | "none"     | "none"      | "pending"    |
+      | vxflex | "node1"  | 1    | 1    | 1    | 1       | "none"     | "none"      | "none"         | "NodeNotConnected" | "array connectivity not confirmed - taint not removed" | "running" |

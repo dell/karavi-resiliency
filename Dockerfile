@@ -1,4 +1,4 @@
-# Copyright (c) 2021-2026 Dell Inc., or its subsidiaries. All Rights Reserved.
+# Copyright (c) 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -14,7 +14,6 @@
 
 ARG GOIMAGE
 ARG BASEIMAGE
-ARG VERSION="1.16.0"
 
 # Build the module binary
 FROM $GOIMAGE as builder
@@ -28,12 +27,13 @@ RUN make build-binary
 # Stage to build the module image
 FROM $BASEIMAGE AS final
 ARG VERSION
+ARG RELEASE
 LABEL vendor="Dell Technologies" \
       maintainer="Dell Technologies" \
       name="csm-resiliency" \
       summary="Dell Container Storage Modules (CSM) for Resiliency" \
       description="Makes Kubernetes applications, including those that utilize persistent storage, more resilient to various failures" \
-      release="1.17.0" \
+      release=$RELEASE \
       version=$VERSION \
       license="Apache-2.0"
 

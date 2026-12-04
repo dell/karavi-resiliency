@@ -39,6 +39,14 @@ type CSIMock struct {
 		Connected     bool
 		IosInProgress bool
 	}
+	// LastValidateVolumeHostConnectivityRequest is the last request received by ValidateVolumeHostConnectivity
+	LastValidateVolumeHostConnectivityRequest *csiext.ValidateVolumeHostConnectivityRequest
+	// ConnectivityUnknownWithoutVolumeIDs models drivers (PowerMax) that return Connected=false without
+	// an error when the request carries neither an ArrayId nor VolumeIds
+	ConnectivityUnknownWithoutVolumeIDs bool
+	// ConnectivityUnknownDueToError models drivers that return Connected=false, no error and the message
+	// "connectivity unknown for array <id> to node <node> due to <err>" when their query to the node fails
+	ConnectivityUnknownDueToError bool
 }
 
 // Connected is a mock implementation of csiapi.CSIApi.Connected
@@ -88,10 +96,19 @@ func (mock *CSIMock) NodeUnstageVolume(_ context.Context, _ *csi.NodeUnstageVolu
 }
 
 // ValidateVolumeHostConnectivity is a mock implementation of csiapi.CSIApi.ValidateVolumeHostConnectivity
-func (mock *CSIMock) ValidateVolumeHostConnectivity(_ context.Context, _ *csiext.ValidateVolumeHostConnectivityRequest) (*csiext.ValidateVolumeHostConnectivityResponse, error) {
+func (mock *CSIMock) ValidateVolumeHostConnectivity(_ context.Context, req *csiext.ValidateVolumeHostConnectivityRequest) (*csiext.ValidateVolumeHostConnectivityResponse, error) {
 	rep := &csiext.ValidateVolumeHostConnectivityResponse{}
+	mock.LastValidateVolumeHostConnectivityRequest = req
 	if mock.InducedErrors.ValidateVolumeHostConnectivity {
 		return rep, errors.New("ValidateVolumeHostConnectivity induced error")
+	}
+	if mock.ConnectivityUnknownDueToError {
+		rep.Messages = append(rep.Messages, "connectivity unknown for array 123 to node node1 due to connection refused")
+		return rep, nil
+	}
+	if mock.ConnectivityUnknownWithoutVolumeIDs && req.GetArrayId() == "" && len(req.GetVolumeIds()) == 0 {
+		rep.Messages = append(rep.Messages, "connectivity unknown for array")
+		return rep, nil
 	}
 	rep.Connected = mock.ValidateVolumeHostConnectivityResponse.Connected
 	rep.IosInProgress = mock.ValidateVolumeHostConnectivityResponse.IosInProgress
