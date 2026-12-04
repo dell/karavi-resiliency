@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2024-2025 Dell Inc., or its subsidiaries. All Rights Reserved.
+* Copyright (c) 2024-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -497,6 +497,30 @@ func TestIsVolumeAttachmentToPod(t *testing.T) {
 	result, err = api.IsVolumeAttachmentToPod(context.Background(), testVA, testPod)
 	assert.NoError(t, err, "IsVolumeAttachmentToPod returned an error")
 	assert.False(t, result, "Expected the volume attachment not to be associated with the pod due to non-matching PVC volume name")
+}
+
+func TestGetPersistentVolumesInPodSkipsUnboundPVC(t *testing.T) {
+	mockClient := createClient()
+	api := &Client{Client: mockClient}
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test-namespace"},
+		Spec: v1.PodSpec{Volumes: []v1.Volume{{VolumeSource: v1.VolumeSource{
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: "pending-pvc"},
+		}}}},
+	}
+	_, err := mockClient.CoreV1().PersistentVolumeClaims("test-namespace").Create(
+		context.Background(),
+		&v1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "pending-pvc", Namespace: "test-namespace"},
+			Status:     v1.PersistentVolumeClaimStatus{Phase: v1.ClaimPending},
+		},
+		metav1.CreateOptions{},
+	)
+	assert.NoError(t, err)
+
+	pvs, err := api.GetPersistentVolumesInPod(context.Background(), pod)
+	assert.NoError(t, err)
+	assert.Empty(t, pvs)
 }
 
 func TestGetPersistentVolumeClaimName(t *testing.T) {

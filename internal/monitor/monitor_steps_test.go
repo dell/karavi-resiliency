@@ -1,18 +1,17 @@
-/*
-* Copyright (c) 2021-2023 Dell Inc., or its subsidiaries. All Rights Reserved.
-*
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
-*
-* http://www.apache.org/licenses/LICENSE-2.0
-*
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
- */
+// Copyright © 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package monitor
 
 import (
@@ -96,6 +95,7 @@ type feature struct {
 	pvNames                  []string    // For multi-volume tests
 	podCount                 int
 	failCSIVolumePathDirRead bool
+	arrayDisconnected        bool
 	failRemoveDir            string
 	maxNodeAPILoopTimes      int
 	// If true and the test case has expected loghook.LastEntry set to
@@ -161,6 +161,7 @@ func (f *feature) aControllerMonitor(driver string) error {
 	gofsutil.UseMockFS()
 	RemoveDir = f.mockRemoveDir
 	f.badWatchObject = false
+	f.arrayDisconnected = false
 	f.pod2 = nil
 	f.utilMock = new(mocks.Mock)
 	getLoopBackDevice = f.utilMock.GetLoopBackDevice
@@ -385,6 +386,11 @@ func (f *feature) iInduceError(induced string) error {
 		f.csiapiMock.ValidateVolumeHostConnectivityResponse.Connected = true
 	case "NodeNotConnected":
 		f.csiapiMock.ValidateVolumeHostConnectivityResponse.Connected = false
+		f.arrayDisconnected = true
+	case "ConnectivityUnknown":
+		f.csiapiMock.ConnectivityUnknownWithoutVolumeIDs = true
+		f.csiapiMock.ValidateVolumeHostConnectivityResponse.Connected = false
+		f.arrayDisconnected = true
 	case "CSIExtensionsNotPresent":
 		f.podmonMonitor.CSIExtensionsPresent = false
 	case "CSIVolumePathDirRead":
@@ -439,11 +445,19 @@ func (f *feature) theLastLogMessageContains(errormsg string) error {
 		}
 		return nil
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		output = f.logbuf.String()
+		if strings.Contains(output, errormsg) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if len(output) == 0 {
 		return fmt.Errorf("expected error message to contain: %s, but log output was empty", errormsg)
-	}
-	if strings.Contains(output, errormsg) {
-		return nil
 	}
 	if f.validateWatcherMessage {
 		possibleLastMsg := []string{
@@ -556,16 +570,24 @@ func (f *feature) iCallControllerModePodHandlerWithEvent(event string) error {
 }
 
 func (f *feature) thePodIsCleaned(boolean string) error {
-	output := f.logbuf.String()
 	switch boolean {
 	case "true":
-		if strings.Contains(output, "End Processing pods with affinity map") && f.pod2 != nil {
-			return nil
-		}
-		if !strings.Contains(output, "Successfully cleaned up pod") {
-			return fmt.Errorf("Expected pod to be cleaned up but it was not, log output: %s", output)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			output := f.logbuf.String()
+			if strings.Contains(output, "End Processing pods with affinity map") && f.pod2 != nil {
+				return nil
+			}
+			if strings.Contains(output, "Successfully cleaned up pod") {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("Expected pod to be cleaned up but it was not, log output: %s", output)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	default:
+		output := f.logbuf.String()
 		if strings.Contains(output, "Successfully cleaned up pod") {
 			return fmt.Errorf("Expected pod not to be cleaned up, but it was")
 		}
@@ -620,10 +642,16 @@ func (f *feature) iExpectPodMonitorToHaveMounts(nMounts int) error {
 		"Expected %d mounts, but there were %d", nMounts, actualMounts)
 }
 
+func (f *feature) setNodeArrayConnectivity() {
+	ArrayConnectivityConnectionLossThreshold = 1
+	f.csiapiMock.ValidateVolumeHostConnectivityResponse.Connected = !f.arrayDisconnected
+}
+
 func (f *feature) iCallNodeModeCleanupPodsForNode(nodeName string) error {
 	f.validateLastMessage = true
 	node, _ := f.k8sapiMock.GetNode(context.Background(), nodeName)
 	f.node = node
+	f.setNodeArrayConnectivity()
 
 	f.podmonMonitor.nodeModeCleanupPods(node)
 
@@ -634,6 +662,7 @@ func (f *feature) iCallNodeModeCleanupPodsForNodeWithEmptyPrivateMount(nodeName 
 	f.validateLastMessage = true
 	node, _ := f.k8sapiMock.GetNode(context.Background(), nodeName)
 	f.node = node
+	f.setNodeArrayConnectivity()
 	os.Setenv("X_CSI_PRIVATE_MOUNT_DIR", "")
 	f.podmonMonitor.nodeModeCleanupPods(node)
 
@@ -984,6 +1013,7 @@ func (f *feature) iCallStartAPIMonitor() error {
 
 func (f *feature) iCallAPIMonitorLoop(nodeName string) error {
 	f.initAPILoopVariables()
+	f.setNodeArrayConnectivity()
 	f.podmonMonitor.apiMonitorLoop(K8sAPI, nodeName, APICheckFirstTryTimeout, APICheckRetryTimeout, APICheckInterval, APIMonitorWait)
 	return nil
 }
@@ -1309,6 +1339,7 @@ func (f *feature) aControllerPodWithPodaffinitylabels() error {
 	gofsutil.UseMockFS()
 	RemoveDir = f.mockRemoveDir
 	f.badWatchObject = false
+	f.arrayDisconnected = false
 	f.pod2 = nil
 	return nil
 }
@@ -1520,8 +1551,18 @@ func (f *feature) theResultShouldBe(expected string) error {
 	return nil
 }
 
+// restoreConnectivityThreshold restores the shared connection loss threshold after every scenario
+func restoreConnectivityThreshold(sc *godog.ScenarioContext) {
+	saved := ArrayConnectivityConnectionLossThreshold
+	sc.After(func(ctx context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
+		ArrayConnectivityConnectionLossThreshold = saved
+		return ctx, nil
+	})
+}
+
 func MonitorTestScenarioInit(context *godog.ScenarioContext) {
 	f := &feature{}
+	restoreConnectivityThreshold(context)
 	context.Step(`^a controller monitor "([^"]*)"$`, f.aControllerMonitor)
 	context.Step(`^a controller monitor unity$`, f.aControllerMonitorUnity)
 	context.Step(`^a controller monitor vxflex$`, f.aControllerMonitorVxflex)

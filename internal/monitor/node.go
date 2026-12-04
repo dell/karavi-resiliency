@@ -1,4 +1,4 @@
-// Copyright © 2021-2023 Dell Inc. or its subsidiaries. All Rights Reserved.
+// Copyright © 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -301,10 +301,17 @@ func (pm *PodMonitorType) nodeModeCleanupPods(node *v1.Node) bool {
 	podKeysSkipped := make([]string, 0)
 	podKeysWithError := make([]string, 0)
 	podInfos := make([]*NodePodInfo, 0)
+	volumeIDs := make(map[string]bool)
 	// This function executed for each registered pod to categorize it a) to be cleaned, or b) skipped because it is possibly executing
 	fn := func(key, value interface{}) bool {
 		podKey := key.(string)
 		podInfo := value.(*NodePodInfo)
+		for _, m := range podInfo.Mounts {
+			volumeIDs[m.VolumeID] = true
+		}
+		for _, d := range podInfo.Devices {
+			volumeIDs[d.VolumeID] = true
+		}
 
 		// Check containers to make sure they're not running. This uses the containerInfos map obtained above.
 		pod := podInfo.Pod
@@ -373,6 +380,16 @@ func (pm *PodMonitorType) nodeModeCleanupPods(node *v1.Node) bool {
 		return true
 	}
 	pm.PodKeyMap.Range(fn)
+	if len(volumeIDs) > 0 {
+		pm.arrayProbeVolumeIDs = pm.arrayProbeVolumeIDs[:0]
+		for id := range volumeIDs {
+			if id != "" {
+				pm.arrayProbeVolumeIDs = append(pm.arrayProbeVolumeIDs, id)
+			}
+		}
+	} else {
+		pm.arrayProbeVolumeIDs = nil
+	}
 	csmlog.Infof("pods skipped for cleanup because still present or container executing: %v", podKeysSkipped)
 	csmlog.Infof("pods to be cleaned up: %v", podKeys)
 	for i := 0; i < len(podKeys); i++ {
@@ -389,18 +406,54 @@ func (pm *PodMonitorType) nodeModeCleanupPods(node *v1.Node) bool {
 	// Don't remove the taint if we had an error cleaning up a pod, or we skipped a pod because
 	// it was still present. Instead we will do another cleanup cycle.
 	if removeTaint && len(podKeysSkipped) == 0 && len(podKeysWithError) == 0 {
+		if !pm.nodeHasArrayConnectivity(node) {
+			pm.arrayRecoveryCount = 0
+			csmlog.Infof("Node %s array connectivity not confirmed - taint not removed - cleanup will be retried", node.ObjectMeta.Name)
+			return false
+		}
+		pm.arrayRecoveryCount++
+		if pm.arrayRecoveryCount < ArrayConnectivityConnectionLossThreshold {
+			csmlog.Infof("Node %s array connectivity confirmed %d of %d consecutive times - taint not removed yet - cleanup will be retried",
+				node.ObjectMeta.Name, pm.arrayRecoveryCount, ArrayConnectivityConnectionLossThreshold)
+			return false
+		}
 		if err := taintNode(node.ObjectMeta.Name, PodmonTaintKey, true); err != nil {
 			csmlog.Errorf("Failed to remove taint against %s node: %v", node.ObjectMeta.Name, err)
 			return false
 		}
+		pm.arrayRecoveryCount = 0
+		pm.arrayProbeVolumeIDs = nil
 		csmlog.Infof("Cleanup of pods complete: %v", podKeys)
 		return true
 	}
 
+	pm.arrayRecoveryCount = 0
 	csmlog.Infof("pods skipped for cleanup because still present or container executing: %v", podKeysSkipped)
 	csmlog.Infof("pods with cleanup errors: %v", podKeysWithError)
 	csmlog.Info("Couldn't completely cleanup node- taint not removed- cleanup will be retried, or a manual reboot is advised")
 	return false
+}
+
+// nodeHasArrayConnectivity returns true if the driver confirms the node is connected to the array,
+// or if the CSI extensions are not present. It returns false when the node is not connected or
+// connectivity could not be determined, so the podmon taint is retained. When the driver reports
+// connectivity as unknown (e.g. PowerMax when no volume IDs are provided after a node reboot or
+// podmon restart with no tracked volumes), it is distinguished from a confirmed loss of connectivity
+// and does not block untainting.
+func (pm *PodMonitorType) nodeHasArrayConnectivity(node *v1.Node) bool {
+	if !pm.CSIExtensionsPresent {
+		return true
+	}
+	connected, _, unknown, err := pm.callValidateVolumeHostConnectivity(node, pm.arrayProbeVolumeIDs, false)
+	if err != nil {
+		csmlog.Errorf("Could not determine array connectivity for node %s: %s", node.ObjectMeta.Name, err)
+		return false
+	}
+	if !connected && unknown && len(pm.arrayProbeVolumeIDs) == 0 {
+		csmlog.Infof("Driver reported connectivity unknown for node %s with no tracked volumes - allowing untaint", node.ObjectMeta.Name)
+		return true
+	}
+	return connected
 }
 
 // RemoveDir reference to a function used to clean up directories

@@ -1,4 +1,4 @@
-// Copyright © 2021-2023 Dell Inc. or its subsidiaries. All Rights Reserved.
+// Copyright © 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -101,6 +101,8 @@ type PodMonitorType struct {
 	CSIExtensionsPresent          bool     // the CSI PodmonExtensions are present
 	DriverPathStr                 string   // CSI Driver path string for parsing csi.volume.kubernetes.io/nodeid annotation
 	NodeNameToUID                 sync.Map // Node.ObjectMeta.Name to Node.ObjectMeta.Uid
+	arrayProbeVolumeIDs           []string // volume IDs last tracked on this node, passed to the node mode connectivity probe so drivers such as PowerMax can resolve the array
+	arrayRecoveryCount            int      // consecutive node mode samples confirming array connectivity before the taint is removed
 }
 
 // PodMonitor is a reference to tracking data for the pod monitor
@@ -288,7 +290,7 @@ func nodeMonitorHandler(eventType watch.EventType, object interface{}) error {
 		// Get the CSI annotations for nodeID
 		volumeIDs := make([]string, 0)
 		// Print out whether the host is connected or not...
-		_, _, _ = pm.callValidateVolumeHostConnectivity(node, volumeIDs, true)
+		_, _, _, _ = pm.callValidateVolumeHostConnectivity(node, volumeIDs, true)
 
 		// Determine if the node is tainted
 		taintnosched := nodeHasTaint(node, nodeUnreachableTaint, v1.TaintEffectNoSchedule)

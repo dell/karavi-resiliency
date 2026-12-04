@@ -1,4 +1,4 @@
-// Copyright © 2021-2023 Dell Inc. or its subsidiaries. All Rights Reserved.
+// Copyright © 2021-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -284,7 +284,7 @@ func (cm *PodMonitorType) controllerCleanupPod(pod *v1.Pod, node *v1.Node, reaso
 	// Call the driver to validate the volumes are not in use
 	if cm.CSIExtensionsPresent && CSIApi.Connected() {
 		csmlog.WithFields(fields).Infof("Checking host connectivity for node %s and iosInProgress for volumes %v", node.ObjectMeta.Name, volIDs)
-		connected, iosInProgress, err := cm.callValidateVolumeHostConnectivity(node, volIDs, true)
+		connected, iosInProgress, _, err := cm.callValidateVolumeHostConnectivity(node, volIDs, true)
 		csmlog.WithFields(fields).Infof("Validating host connectivity for node: %s, volumes: %v, connected: %t, iosInProgress: %t", node.ObjectMeta.Name, volIDs, connected, iosInProgress)
 		// If the volume's access mode is RWX, ignore iosInProgress, as other applications may perform I/O operations on the volume.
 		if isRWXVolume(pvlist) {
@@ -387,7 +387,7 @@ func (cm *PodMonitorType) controllerCleanupPod(pod *v1.Pod, node *v1.Node, reaso
 
 // call ValidateVolumeHostConnectivity in the driver, log any messages, and then
 // return the booleans Connected and IosInProgress.
-func (cm *PodMonitorType) callValidateVolumeHostConnectivity(node *v1.Node, volumeIDs []string, logIt bool) (bool, bool, error) {
+func (cm *PodMonitorType) callValidateVolumeHostConnectivity(node *v1.Node, volumeIDs []string, logIt bool) (bool, bool, bool, error) {
 	// Get the CSI annotations for nodeID
 	csiNodeID := getCSINodeIDAnnotation(node, cm.DriverPathStr)
 	if csiNodeID != "" {
@@ -407,26 +407,41 @@ func (cm *PodMonitorType) callValidateVolumeHostConnectivity(node *v1.Node, volu
 			if strings.Contains(err.Error(), "there is no corresponding SDC") {
 				// This error is returned if the array cannot find the SDC, which can happen on connectivity loss
 				csmlog.Errorf("%s", err.Error())
-				return false, false, nil
+				return false, false, false, nil
 			}
 			csmlog.Errorf("Error checking ValidateVolumeHostConnectivity: %s", err.Error())
-			return true, true, err
+			return true, true, false, err
 		}
-		if logIt {
-			for _, message := range resp.Messages {
+		for _, message := range resp.Messages {
+			if logIt {
 				csmlog.Info(message)
 			}
 		}
-		csmlog.Infof("ValidateVolumeHostConnectivity Node: %s, NodeId: %s, Connected: %t, IosInProgress: %t", node.ObjectMeta.Name, req.NodeId, resp.GetConnected(), resp.GetIosInProgress())
+		unknown := isConnectivityUnknownResponse(req, resp.GetConnected(), resp.Messages)
+		csmlog.Infof("ValidateVolumeHostConnectivity Node: %s, NodeId: %s, Connected: %t, IosInProgress: %t, Unknown: %t",
+			node.ObjectMeta.Name, req.NodeId, resp.GetConnected(), resp.GetIosInProgress(), unknown)
 
 		// Record connectivity check in metrics if metrics are enabled
 		if ResiliencyMetrics != nil {
 			ResiliencyMetrics.RecordConnectivityCheck(resp.GetConnected())
 		}
 
-		return resp.GetConnected(), resp.GetIosInProgress(), nil
+		return resp.GetConnected(), resp.GetIosInProgress(), unknown, nil
 	}
-	return false, false, fmt.Errorf("callValidateVolumeHostConnectivity: Could not determine CSI NodeID for node: %s", node.ObjectMeta.Name)
+	return false, false, false, fmt.Errorf("callValidateVolumeHostConnectivity: Could not determine CSI NodeID for node: %s", node.ObjectMeta.Name)
+}
+
+// connectivityUnknownMessage is the exact reply the PowerMax driver returns when a request carries neither an
+// ArrayId nor VolumeIds. Variants such as "connectivity unknown for array <id> to node <node> due to <err>"
+// are emitted by several drivers when their query to the node fails and must remain failed samples.
+const connectivityUnknownMessage = "connectivity unknown for array"
+
+// isConnectivityUnknownResponse returns true only for the driver's "no array or volume given" reply:
+// the request carried no ArrayId/VolumeIds, the response is not connected, and its only message is exactly
+// connectivityUnknownMessage.
+func isConnectivityUnknownResponse(req *csiext.ValidateVolumeHostConnectivityRequest, connected bool, messages []string) bool {
+	return !connected && req.GetArrayId() == "" && len(req.GetVolumeIds()) == 0 &&
+		len(messages) == 1 && strings.TrimSpace(messages[0]) == connectivityUnknownMessage
 }
 
 // callControllerUnpublishVolume in the driver, log any messages, return error.
@@ -594,17 +609,25 @@ func (nacc *nodeArrayConnectivityCache) CheckConnectivity(cm *PodMonitorType, no
 	}
 	key := node.ObjectMeta.Name + ":" + arrayID
 	if nacc.nodeArrayConnectivitySampled[key] == false {
-		// Determine connectivity
-		volumeIDs := make([]string, 0)
-		connected, _, err := cm.callValidateVolumeHostConnectivity(node, volumeIDs, false)
-		if err != nil {
-			csmlog.Infof("Could not determine array connectivity, assuming connected, error: %s", err)
+		if getCSINodeIDAnnotation(node, cm.DriverPathStr) == "" {
+			csmlog.Infof("node %s has no CSI node id for driver %s- skipping connectivity check and assuming connected", node.ObjectMeta.Name, cm.DriverPathStr)
+			nacc.nodeArrayConnectivitySampled[key] = true
+			nacc.nodeArrayConnectivityLossCount[key] = 0
 			return true
 		}
+		// Determine connectivity
+		volumeIDs := make([]string, 0)
+		connected, _, unknown, err := cm.callValidateVolumeHostConnectivity(node, volumeIDs, false)
 		nacc.nodeArrayConnectivitySampled[key] = true
-		if connected {
+		switch {
+		case unknown && !connected && err == nil:
+			csmlog.Infof("Driver reported connectivity unknown for node %s, not counting as a failed sample", node.ObjectMeta.Name)
+		case err != nil:
+			csmlog.Infof("Could not determine array connectivity, counting as a failed sample, error: %s", err)
+			nacc.nodeArrayConnectivityLossCount[key] = nacc.nodeArrayConnectivityLossCount[key] + 1
+		case connected:
 			nacc.nodeArrayConnectivityLossCount[key] = 0
-		} else {
+		default:
 			nacc.nodeArrayConnectivityLossCount[key] = nacc.nodeArrayConnectivityLossCount[key] + 1
 		}
 	}
