@@ -35,7 +35,7 @@ the maximum number of iterations to do using --maxiterations, the timeout value 
 As mentioned above either we can specify values while invoking scripts or we can export them before running scripts as mentioned below:
 
     export REGISTRY_PORT='5000'
-    export REGISTRY_HOST='10.247.98.98'
+    export REGISTRY_HOST='192.0.2.98'
     export MAXINSTANCES=<max pods/VMs to be scaled>
     export ISVIRTUALIZATION=true/false
     export NODE_USER=core/root
